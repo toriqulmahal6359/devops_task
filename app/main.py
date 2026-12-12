@@ -5,10 +5,9 @@ import sys
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, Response
-from prometheus_client import (CONTENT_TYPE_LATEST,Counter,Histogram,generate_latest)
-
 from dotenv import load_dotenv
+from fastapi import FastAPI, Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 
 load_dotenv()
 
