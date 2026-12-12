@@ -1,5 +1,6 @@
 ## Build dependencies
-FROM python:3.13.9-alpine3.21 AS builder
+# FROM python:3.13.9-alpine3.21 AS builder
+FROM python:3.13.18-alpine3.25 AS builder
 
 WORKDIR /build
 
@@ -14,7 +15,8 @@ RUN pip install --no-cache-dir --upgrade pip==25.2 \
 
 
 ## Minimal runtime image
-FROM python:3.13.9-alpine3.21 AS runtime
+# FROM python:3.13.9-alpine3.21 AS runtime
+FROM python:3.13.18-alpine3.25 AS runtime
 
 LABEL org.opencontainers.image.title="DevOps Assessment Service"
 LABEL org.opencontainers.image.description="FastAPI service for DevOps assessment"
