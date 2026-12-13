@@ -44,3 +44,12 @@ __pycache__/
 .venv/
 venv/
 Activate.bat
+
+# Terraform generated files
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform/tfplan
+crash.log
+crash.*.log

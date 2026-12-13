@@ -1,13 +1,5 @@
 name: DevOps Task - CI
 
-# on:
-#   push:
-#     branches:
-#       - main
-#   pull_request:
-#     branches:
-#       - main
-
 on:
   push:
     branches:
@@ -24,24 +16,13 @@ on:
         required: true
         type: string
 
-
-# on:
-#   push:
-#     branches:
-#       - main
-#     tags:
-#       - 'v*.*.*'
-#   pull_request:
-#     branches:
-#       - main
-
 permissions:
   contents: read
   id-token: write
 
 jobs:
   test:
-    name: Lint and Unit Tests
+    name: CI, Build, Push and Deploy
     runs-on: ubuntu-latest
 
     steps:
@@ -71,7 +52,6 @@ jobs:
 
       - name: Run unit tests with coverage
         run: |
-          # pytest --cov=app --cov-report=term-missing --cov-report=xml
           python -m pytest -v --cov=app --cov-report=term-missing --cov-report=xml
 
       - name: Build Docker image
@@ -125,7 +105,7 @@ jobs:
         with:
           images: ${{ steps.login-ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}
           tags: |
-            type=sha,prefix=sha-,enable=${{ github.event_name == 'push' }}
+            type=sha,prefix=sha-,format=short,enable=${{ github.event_name == 'push' }}
             type=raw,value=${{ inputs.version }},enable=${{ github.event_name == 'workflow_dispatch' }}
 
       - name: Build and push multi-architecture image
@@ -139,6 +119,110 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Set deployment image
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        id: deployment
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            APP_VERSION="$RELEASE_VERSION"
+          else
+            APP_VERSION="sha-${GITHUB_SHA::7}"
+          fi
+
+          IMAGE_URI="${REGISTRY}/${REPOSITORY}:${APP_VERSION}"
+
+          echo "version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "image=${IMAGE_URI}" >> "$GITHUB_OUTPUT"
+
+          echo "Deployment image: ${IMAGE_URI}"
+
+      - name: Deploy to EC2 through AWS Systems Manager
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          IMAGE_URI: ${{ steps.deployment.outputs.image }}
+          APP_VERSION: ${{ steps.deployment.outputs.version }}
+        run: |
+          set -Eeuo pipefail
+
+          echo "Preparing deployment script..."
+
+          SCRIPT_BASE64="$(base64 -w 0 scripts/deploy_ec2.sh)"
+
+          DEPLOY_COMMAND="export ECR_IMAGE=$(printf '%q' "$IMAGE_URI") AWS_REGION=$(printf '%q' "$AWS_REGION") APP_VERSION=$(printf '%q' "$APP_VERSION"); bash /tmp/deploy_ec2.sh"
+
+          PARAMETERS_JSON="$(jq -cn \
+            --arg script "$SCRIPT_BASE64" \
+            --arg deploy "$DEPLOY_COMMAND" \
+            '{commands: [
+              ("echo " + $script + " | base64 -d > /tmp/deploy_ec2.sh"),
+              "chmod 700 /tmp/deploy_ec2.sh",
+              $deploy
+            ]}')"
+
+          echo "Sending deployment command to ${EC2_INSTANCE_ID}..."
+
+          COMMAND_ID="$(aws ssm send-command \
+            --instance-ids "$EC2_INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --parameters "$PARAMETERS_JSON" \
+            --timeout-seconds 600 \
+            --comment "DevOps Task application deployment" \
+            --query 'Command.CommandId' \
+            --output text)"
+
+          echo "SSM Command ID: ${COMMAND_ID}"
+
+          echo "Waiting for deployment to finish..."
+
+          for attempt in $(seq 1 120); do
+
+            STATUS="$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$EC2_INSTANCE_ID" \
+              --query 'Status' \
+              --output text 2>/dev/null || true)"
+
+            echo "Deployment status ${attempt}/120: ${STATUS:-Pending}"
+
+            case "$STATUS" in
+              Success)
+                echo "EC2 deployment completed successfully."
+                exit 0
+                ;;
+
+              Failed|Cancelled|TimedOut|Cancelling)
+                echo "ERROR: Deployment failed."
+
+                echo "----- Standard Output -----"
+                aws ssm get-command-invocation \
+                  --command-id "$COMMAND_ID" \
+                  --instance-id "$EC2_INSTANCE_ID" \
+                  --query 'StandardOutputContent' \
+                  --output text || true
+
+                echo "----- Standard Error -----"
+                aws ssm get-command-invocation \
+                  --command-id "$COMMAND_ID" \
+                  --instance-id "$EC2_INSTANCE_ID" \
+                  --query 'StandardErrorContent' \
+                  --output text || true
+
+                exit 1
+                ;;
+            esac
+
+            sleep 5
+          done
+
+          echo "ERROR: Deployment polling timed out."
+          exit 1
 
       - name: Upload coverage report
         if: always()
