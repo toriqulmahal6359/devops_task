@@ -53,3 +53,9 @@ Activate.bat
 terraform/tfplan
 crash.log
 crash.*.log
+
+.k8s-secret.env
+
+# Local monitoring credentials
+.env.monitoring
+
